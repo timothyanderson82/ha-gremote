@@ -25,11 +25,14 @@ cover only pulses when that gets the gate where you asked:
 
 - **Open** does nothing if the gate is open or opening; **Close** does nothing if
   it is closed or closing.
-- While the gate is moving the other way, the cover refuses rather than pulse,
-  because a pulse would stop the gate instead of reversing it.
+- While the gate is moving the other way, the cover waits for it to stop (up to
+  60 seconds) and then pulses, because a pulse mid-travel would stop the gate
+  instead of reversing it. So you can press **Close** while it is still opening.
+- Each press reads the gate's live state first, so a gate moved by a remote
+  since the last poll is still handled correctly.
 - Without a gate-status input the position is unknown, so both buttons always pulse.
 
-After any press the integration polls every 3 seconds for 90 seconds so the
+After any press the integration polls every 2 seconds for 90 seconds so the
 position follows the gate; otherwise it polls every 30 seconds. Diagnostics are
 read every 15 minutes; G-Web caches those, so check *Last synced*.
 

@@ -81,15 +81,83 @@ async def test_cover_only_pulses_when_needed(
         client.trigger.assert_not_awaited()
 
 
-async def test_cover_refuses_while_moving(
-    hass: HomeAssistant, setup_integration: MockConfigEntry, client: AsyncMock
+async def _tick(
+    hass: HomeAssistant, client: AsyncMock, freezer: FrozenDateTimeFactory, states: list[int]
 ) -> None:
+    """Let the next fast poll happen and see ``states``."""
+    client.io_states.return_value = list(states)
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def test_close_while_opening_is_queued(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    client: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Pulling out of the driveway: close is pressed before the gate is fully open."""
     await _states(hass, client, RUNNING)
     assert hass.states.get(GATE).state == CoverState.OPENING
-    with pytest.raises(HomeAssistantError, match="moving"):
-        await _cover(hass, SERVICE_CLOSE_COVER)
-    await _cover(hass, SERVICE_OPEN_COVER)  # already on its way
+    await _cover(hass, SERVICE_CLOSE_COVER)  # returns at once, without error
+    client.trigger.assert_not_awaited()  # a pulse now would stop the gate
+
+    await _tick(hass, client, freezer, RUNNING)
     client.trigger.assert_not_awaited()
+    await _tick(hass, client, freezer, OPEN)
+    client.trigger.assert_awaited_once_with(1)
+
+
+async def test_open_while_opening_does_nothing(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    client: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await _states(hass, client, RUNNING)
+    await _cover(hass, SERVICE_OPEN_COVER)  # already on its way
+    await _tick(hass, client, freezer, OPEN)
+    client.trigger.assert_not_awaited()
+
+
+async def test_latest_request_wins(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    client: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await _states(hass, client, RUNNING)  # opening
+    await _cover(hass, SERVICE_CLOSE_COVER)
+    await _cover(hass, SERVICE_OPEN_COVER)  # changed my mind
+    await _tick(hass, client, freezer, OPEN)
+    client.trigger.assert_not_awaited()
+
+
+async def test_queued_request_gives_up(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    client: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _states(hass, client, RUNNING)
+    await _cover(hass, SERVICE_CLOSE_COVER)
+    for _ in range(35):  # 70 s, still moving
+        await _tick(hass, client, freezer, RUNNING)
+    await _tick(hass, client, freezer, OPEN)
+    client.trigger.assert_not_awaited()
+    assert "still moving after 60 s" in caplog.text
+
+
+async def test_decides_on_live_state(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, client: AsyncMock
+) -> None:
+    """The gate opened by a remote since the last poll: close must still pulse."""
+    assert hass.states.get(GATE).state == CoverState.CLOSED
+    client.io_states.return_value = list(OPEN)  # not polled yet
+    await _cover(hass, SERVICE_CLOSE_COVER)
+    client.trigger.assert_awaited_once_with(1)
 
 
 async def test_direction_from_last_resting_state(
@@ -122,7 +190,7 @@ async def test_trigger_polls_fast_then_settles(
 ) -> None:
     coordinator = setup_integration.runtime_data
     await _cover(hass, SERVICE_OPEN_COVER)
-    assert coordinator.update_interval == timedelta(seconds=3)
+    assert coordinator.update_interval == timedelta(seconds=2)
     client.io_states.return_value = list(OPEN)
     freezer.tick(timedelta(seconds=4))
     async_fire_time_changed(hass)
