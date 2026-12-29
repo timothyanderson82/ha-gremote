@@ -31,8 +31,10 @@ jobs:
       - name: Install
         run: |
           uv venv .venv --python 3.14
+          # habluetooth is pinned to HA's own constraint: the test plugin
+          # otherwise pulls a newer one that it cannot patch
           uv pip install --python .venv "homeassistant==2026.10.4" \
-            pytest-homeassistant-custom-component ruff
+            "habluetooth==7.1.2" pytest-homeassistant-custom-component ruff
       - name: Lint
         run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
       - name: Test
