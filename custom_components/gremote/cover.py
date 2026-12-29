@@ -13,12 +13,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .api import GRemoteError
 from .coordinator import GRemoteConfigEntry, GRemoteCoordinator
 from .entity import GRemoteEntity
 
 PARALLEL_UPDATES = 1
-
-MOVING = ("opening", "closing", "running")
 
 
 async def async_setup_entry(
@@ -37,7 +36,8 @@ class GRemoteGate(GRemoteEntity, CoverEntity):
 
     The module has one output that pulses the motor, like a remote's button:
     each pulse moves the gate the other way, or stops it mid-travel. Open and
-    close therefore only pulse when that gets the gate where it was asked to go.
+    close therefore only pulse when that gets the gate where it was asked to go,
+    and wait for the gate to stop if it is still running the other way.
     """
 
     _attr_device_class = CoverDeviceClass.GATE
@@ -73,19 +73,16 @@ class GRemoteGate(GRemoteEntity, CoverEntity):
     def is_closing(self) -> bool:
         return self._state == "closing"
 
-    async def _pulse_unless(self, done: tuple[str, ...]) -> None:
-        state = self._state
-        if state in done:
-            return
-        if state in MOVING:
-            # A pulse now would stop the gate rather than send it the right way
-            raise HomeAssistantError("The gate is moving; try again once it stops")
+    async def _move(self, target: str) -> None:
         gate_io = self.coordinator.data.status.gate_io
         assert gate_io is not None
-        await self._trigger(gate_io.number)
+        try:
+            await self.coordinator.async_move_gate(target, gate_io.number)
+        except GRemoteError as err:
+            raise HomeAssistantError(f"Could not reach the gate: {err}") from err
 
     async def async_open_cover(self, **kwargs: Any) -> None:
-        await self._pulse_unless(("open", "opening"))
+        await self._move("open")
 
     async def async_close_cover(self, **kwargs: Any) -> None:
-        await self._pulse_unless(("closed", "closing"))
+        await self._move("closed")
